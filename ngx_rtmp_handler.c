@@ -8,6 +8,7 @@
 #include <ngx_core.h>
 #include "ngx_rtmp.h"
 #include "ngx_rtmp_amf.h"
+#include "ngx_rtmp_transport.h"
 
 
 static void ngx_rtmp_recv(ngx_event_t *rev);
@@ -255,7 +256,7 @@ ngx_rtmp_recv(ngx_event_t *rev)
                 b->pos = b->last = b->start;
             }
 
-            n = c->recv(c, b->last, b->end - b->last);
+            n = ngx_rtmp_transport_recv(s, b->last, b->end - b->last);
 
             if (n == NGX_ERROR || n == 0) {
                 ngx_rtmp_finalize_session(s);
@@ -521,7 +522,7 @@ ngx_rtmp_send(ngx_event_t *wev)
     }
 
     while (s->out_chain) {
-        n = c->send(c, s->out_bpos, s->out_chain->buf->last - s->out_bpos);
+        n = ngx_rtmp_transport_send(s, s->out_bpos, s->out_chain->buf->last - s->out_bpos);
 
         if (n == NGX_AGAIN || n == 0) {
             ngx_add_timer(c->write, s->timeout);

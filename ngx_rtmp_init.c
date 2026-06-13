@@ -8,6 +8,8 @@
 #include <ngx_core.h>
 #include "ngx_rtmp.h"
 #include "ngx_rtmp_proxy_protocol.h"
+#include "ngx_rtmp_transport.h"
+#include "ngx_rtmp_kcp_module.h"
 
 
 static void ngx_rtmp_close_connection(ngx_connection_t *c);
@@ -29,6 +31,15 @@ ngx_rtmp_init_connection(ngx_connection_t *c)
     struct sockaddr_in6   *sin6;
     ngx_rtmp_in6_addr_t   *addr6;
 #endif
+
+    /*
+     * Lazy bring-up of the KCP UDP listener. The KCP module cannot call
+     * ngx_get_connection/ngx_add_event from init_process because RTMP
+     * modules are registered before ngx_event_core_module; instead we
+     * bootstrap on the first accepted connection, at which point the
+     * event loop is fully initialized.
+     */
+    ngx_rtmp_kcp_maybe_bootstrap((ngx_cycle_t *) ngx_cycle);
 
     ++ngx_rtmp_naccepted;
 
@@ -166,6 +177,20 @@ ngx_rtmp_init_session(ngx_connection_t *c, ngx_rtmp_addr_conf_t *addr_conf)
     c->data = s;
     s->connection = c;
 
+    /*
+     * Bind the TCP transport abstraction. This is behaviorally identical to
+     * the legacy direct c->recv/c->send path (the tcp ops just forward to
+     * c->recv/c->send). Allocating from c->pool ties its lifetime to the
+     * session. KCP sessions override this pointer after handshake.
+     */
+    s->transport = ngx_pcalloc(c->pool, sizeof(ngx_rtmp_transport_t));
+    if (s->transport == NULL) {
+        ngx_rtmp_close_connection(c);
+        return NULL;
+    }
+    s->transport->ops = &ngx_rtmp_transport_tcp_ops;
+    s->transport->priv = NULL;
+
     ctx = ngx_palloc(c->pool, sizeof(ngx_rtmp_error_log_ctx_t));
     if (ctx == NULL) {
         ngx_rtmp_close_connection(c);
@@ -292,6 +317,10 @@ ngx_rtmp_close_session_handler(ngx_event_t *e)
     cscf = ngx_rtmp_get_module_srv_conf(s, ngx_rtmp_core_module);
 
     ngx_log_debug0(NGX_LOG_DEBUG_RTMP, c->log, 0, "close session");
+
+    /* Tear down transport-specific resources (KCP ikcpcb etc.) before
+     * firing DISCONNECT. The TCP close op is a no-op. */
+    ngx_rtmp_transport_close(s);
 
     ngx_rtmp_fire_event(s, NGX_RTMP_DISCONNECT, NULL, NULL);
 

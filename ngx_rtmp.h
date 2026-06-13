@@ -18,6 +18,17 @@
 #include "ngx_rtmp_bandwidth.h"
 
 
+/*
+ * Forward declaration of the transport abstraction. The full definition
+ * lives in ngx_rtmp_transport.h; here we only need the pointer type so
+ * the session struct can carry an optional transport. The inline helpers
+ * in ngx_rtmp_transport.h handle the case where transport is NULL by
+ * falling back to direct c->recv/c->send, keeping the legacy TCP path
+ * byte-for-byte identical when KCP is not in use.
+ */
+typedef struct ngx_rtmp_transport_s  ngx_rtmp_transport_t;
+
+
 #if (NGX_WIN32)
 typedef __int8              int8_t;
 typedef unsigned __int8     uint8_t;
@@ -257,6 +268,12 @@ typedef struct {
     ngx_int_t               in_chunk_size_changing;
 
     ngx_connection_t       *connection;
+
+    /* Optional transport abstraction. NULL means: use legacy direct
+     * c->recv/c->send (TCP passthrough, unchanged upstream behavior).
+     * Set to a TCP ops table to route through the abstraction (still TCP,
+     * behaviorally identical), or to the KCP ops table for KCP sessions. */
+    ngx_rtmp_transport_t   *transport;
 
     /* circular buffer of RTMP message pointers */
     ngx_msec_t              timeout;

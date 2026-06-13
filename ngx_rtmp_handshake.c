@@ -7,6 +7,7 @@
 #include <ngx_config.h>
 #include <ngx_core.h>
 #include "ngx_rtmp.h"
+#include "ngx_rtmp_transport.h"
 
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
@@ -402,7 +403,7 @@ ngx_rtmp_handshake_recv(ngx_event_t *rev)
     b = s->hs_buf;
 
     while (b->last != b->end) {
-        n = c->recv(c, b->last, b->end - b->last);
+        n = ngx_rtmp_transport_recv(s, b->last, b->end - b->last);
 
         if (n == NGX_ERROR || n == 0) {
             ngx_rtmp_finalize_session(s);
@@ -517,7 +518,7 @@ ngx_rtmp_handshake_send(ngx_event_t *wev)
     b = s->hs_buf;
 
     while(b->pos != b->last) {
-        n = c->send(c, b->pos, b->last - b->pos);
+        n = ngx_rtmp_transport_send(s, b->pos, b->last - b->pos);
 
         if (n == NGX_ERROR) {
             ngx_rtmp_finalize_session(s);
