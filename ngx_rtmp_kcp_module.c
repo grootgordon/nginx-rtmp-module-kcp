@@ -409,28 +409,31 @@ ngx_rtmp_kcp_session_free(ngx_rtmp_kcp_worker_ctx_t *ctx,
 /* ------- UDP packet reception ------- */
 
 /*
- * Callback invoked by nginx when the UDP listening socket is readable.
- * Drain all datagrams via recvfrom; route each to handshake or per-session
- * ikcp_input. This handler runs in the nginx worker event loop, so it is
- * non-blocking and single-threaded per worker.
+ * Drain all pending datagrams from the shared UDP socket and route each
+ * to the handshake path or the appropriate session's ikcp_input. This is
+ * invoked both from the nginx kqueue read event handler and from the
+ * per-session KCP update timer (see ngx_rtmp_transport_kcp.c) as a
+ * defense against missed kqueue events on macOS.
+ *
+ * Idempotent: safe to call when no data is available; each call performs
+ * a complete drain via non-blocking recvfrom.
  */
-static void
-ngx_rtmp_kcp_udp_read_handler(ngx_event_t *ev)
+void
+ngx_rtmp_kcp_drain_udp(ngx_rtmp_kcp_worker_ctx_t *ctx)
 {
-    ngx_rtmp_kcp_worker_ctx_t  *ctx;
-    ngx_connection_t           *c;
     u_char                      buf[65536];
     struct sockaddr_storage     src;
     socklen_t                   srclen;
     ssize_t                     n;
     uint32_t                    conv;
     ngx_rtmp_kcp_session_t     *s;
+    ngx_connection_t           *c;
 
-    c = ev->data;
-    ctx = ngx_rtmp_kcp_worker_ctx;
-    if (ctx == NULL) {
+    if (ctx == NULL || ctx->udp_conn == NULL) {
         return;
     }
+
+    c = ctx->udp_conn;
 
     for ( ;; ) {
         srclen = sizeof(src);
@@ -438,11 +441,12 @@ ngx_rtmp_kcp_udp_read_handler(ngx_event_t *ev)
                      (struct sockaddr *) &src, &srclen);
 
         if (n < 0) {
-            if (ngx_errno == NGX_EAGAIN) {
-                break;
+            /* EAGAIN / EWOULDBLOCK: nothing left to drain. Any other
+             * errno is logged once but does not terminate the worker. */
+            if (ngx_errno != NGX_EAGAIN) {
+                ngx_log_error(NGX_LOG_ERR, c->log, ngx_errno,
+                    "kcp: recvfrom failed in drain_udp");
             }
-            ngx_log_error(NGX_LOG_ERR, c->log, ngx_errno,
-                "kcp: recvfrom failed");
             break;
         }
         if (n == 0) {
@@ -491,8 +495,37 @@ ngx_rtmp_kcp_udp_read_handler(ngx_event_t *ev)
             /* Don't tear down on a single bad input; KCP is tolerant. */
         } else {
             s->last_input_ms = ngx_current_msec;
+            ngx_log_debug3(NGX_LOG_DEBUG_RTMP, c->log, 0,
+                "kcp_input: conv=0x%08uxD len=%z waitsnd=%d",
+                conv, n, ikcp_waitsnd(s->kcp));
         }
     }
+}
+
+
+/*
+ * Callback invoked by nginx when the UDP listening socket is readable.
+ * Delegates to ngx_rtmp_kcp_drain_udp which performs the actual work.
+ * This handler runs in the nginx worker event loop, so it is non-blocking
+ * and single-threaded per worker.
+ */
+static void
+ngx_rtmp_kcp_udp_read_handler(ngx_event_t *ev)
+{
+    ngx_rtmp_kcp_worker_ctx_t  *ctx;
+    ngx_connection_t           *c;
+
+    c = ev->data;
+    ctx = ev->data ? ((ngx_connection_t *) ev->data)->data : NULL;
+    if (ctx == NULL) {
+        ctx = ngx_rtmp_kcp_worker_ctx;
+    }
+    if (ctx == NULL) {
+        return;
+    }
+
+    (void) c;  /* ctx already carries udp_conn */
+    ngx_rtmp_kcp_drain_udp(ctx);
 }
 
 

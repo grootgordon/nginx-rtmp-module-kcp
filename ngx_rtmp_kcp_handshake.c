@@ -174,6 +174,9 @@ ngx_rtmp_kcp_ikcp_output(const char *buf, int len, ikcpcb *kcp, void *user)
         return -1;
     }
     ctx->total_bytes_sent += (uint64_t) sent;
+    ngx_log_debug3(NGX_LOG_DEBUG_RTMP, ctx->log, 0,
+        "kcp_output: conv=0x%08uxD sent=%z waitsnd=%d",
+        s->conv, sent, ikcp_waitsnd(s->kcp));
     return 0;
 }
 
@@ -235,8 +238,13 @@ ngx_rtmp_kcp_create_session(ngx_rtmp_kcp_worker_ctx_t *ctx,
     s->handshake_done = 1;
     s->last_input_ms = ngx_current_msec;
 
-    /* Allocate the receive ring buffer. Sized to ~2x MTU for headroom. */
-    s->recv_buf_size = params->mtu * 4;
+    /* Allocate the receive ring buffer. Sized generously (256 KB) so bursty
+     * video (keyframes) and pipelined handshake + chunk traffic do not
+     * overflow between update ticks; the drain loop uses ikcp_peeksize() to
+     * leave oversized messages in KCP rather than truncating them, so this
+     * only needs to cover the largest single burst the RTMP layer leaves
+     * unconsumed. Allocated from the worker pool; reclaimed at worker exit. */
+    s->recv_buf_size = 256 * 1024;
     s->recv_buf = ngx_pcalloc(ctx->pool, s->recv_buf_size);
     if (s->recv_buf == NULL) {
         ikcp_release(kcp);
@@ -384,16 +392,18 @@ ngx_rtmp_kcp_handle_hello(ngx_rtmp_kcp_worker_ctx_t *ctx,
         KRTMP_STATUS_OK, conv, &negotiated);
 
     /*
-     * Inject into nginx-rtmp pipeline (S4). Defined in
-     * ngx_rtmp_transport_kcp.c. This is the most fragile integration point
-     * because it fabricates a fake ngx_connection_t. Failures here are logged
-     * but not propagated; the session remains alive so retransmitted HELLOs
-     * from the same peer still receive an idempotent WELCOME. Full end-to-end
-     * RTMP-over-KCP bridging is exercised once the injection stabilizes.
+     * Inject into the nginx-rtmp pipeline (S4). Defined in
+     * ngx_rtmp_transport_kcp.c. This fabricates a fake ngx_connection_t bound
+     * to a real fd with permanently-ready events, then drives the existing
+     * ngx_rtmp_init_session() / ngx_rtmp_handshake() flow with the KCP
+     * transport ops installed. The fd is never registered with the event
+     * backend; wakeups come from the per-session update timer via
+     * ngx_post_event(). See ngx_rtmp_transport_kcp.c for the full rationale.
      *
-     * TODO: stabilize injection to enable full RTMP-over-KCP streaming.
+     * A failure here is logged but not propagated: the session stays alive so
+     * retransmitted HELLOs from the same peer still receive an idempotent
+     * WELCOME, and the RTMP side finalizes itself cleanly on its own timeout.
      */
-#if 0
     {
         extern ngx_int_t ngx_rtmp_kcp_inject_into_rtmp(
             ngx_rtmp_kcp_worker_ctx_t *ctx, ngx_rtmp_kcp_session_t *s);
@@ -403,7 +413,6 @@ ngx_rtmp_kcp_handle_hello(ngx_rtmp_kcp_worker_ctx_t *ctx,
                 "kcp: RTMP injection failed for conv=0x%08uxD", conv);
         }
     }
-#endif
 
     return NGX_OK;
 }
