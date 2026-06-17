@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_kcp_module.c - Core module that owns the KCP UDP listener.
  *
  * Responsibilities:
@@ -383,6 +386,8 @@ void
 ngx_rtmp_kcp_session_free(ngx_rtmp_kcp_worker_ctx_t *ctx,
     ngx_rtmp_kcp_session_t *s)
 {
+    ngx_pool_t  *spool;
+
     if (s->closed) {
         return;
     }
@@ -390,9 +395,6 @@ ngx_rtmp_kcp_session_free(ngx_rtmp_kcp_worker_ctx_t *ctx,
 
     if (s->update_ev.timer_set) {
         ngx_del_timer(&s->update_ev);
-    }
-    if (s->timeout_ev.timer_set) {
-        ngx_del_timer(&s->timeout_ev);
     }
 
     ngx_rtmp_kcp_session_remove(ctx, s);
@@ -402,7 +404,15 @@ ngx_rtmp_kcp_session_free(ngx_rtmp_kcp_worker_ctx_t *ctx,
         s->kcp = NULL;
     }
 
-    /* recv_buf is allocated from session pool; freed when pool is destroyed. */
+    /* The session struct lives in its own pool (s->pool); destroy it last,
+     * after every field above has been read, because this frees s itself.
+     * recv_buf is owned by the worker pool (ctx->pool), not this pool, and
+     * is reclaimed at worker exit. */
+    spool = s->pool;
+    if (spool != NULL) {
+        s->pool = NULL;
+        ngx_destroy_pool(spool);
+    }
 }
 
 
@@ -646,8 +656,8 @@ ngx_rtmp_kcp_resolve_conf(ngx_cycle_t *cycle)
 {
     ngx_rtmp_core_main_conf_t  *cmcf;
     ngx_rtmp_core_srv_conf_t  **cscfp;
-    ngx_uint_t                  i;
-    ngx_rtmp_kcp_main_conf_t   *kcf;
+    ngx_uint_t                  i, j, enabled;
+    ngx_rtmp_kcp_main_conf_t   *kcf, *kc;
 
     cmcf = ngx_rtmp_core_main_conf;
     if (cmcf == NULL) {
@@ -661,6 +671,28 @@ ngx_rtmp_kcp_resolve_conf(ngx_cycle_t *cycle)
         }
         kcf = cscfp[i]->ctx->srv_conf[ngx_rtmp_kcp_module.ctx_index];
         if (kcf != NULL && kcf->enable == 1) {
+            /*
+             * Only a single KCP UDP listener is supported per worker. If more
+             * than one server{} enables kcp_listen, we use the first and warn
+             * so the operator is not surprised by the others being ignored.
+             * Set all kcp_* directives in the server{} block that owns the
+             * listener; per-server KCP configuration is not supported.
+             */
+            enabled = 0;
+            for (j = 0; j < cmcf->servers.nelts; j++) {
+                if (cscfp[j]->ctx == NULL) {
+                    continue;
+                }
+                kc = cscfp[j]->ctx->srv_conf[ngx_rtmp_kcp_module.ctx_index];
+                if (kc != NULL && kc->enable == 1) {
+                    enabled++;
+                }
+            }
+            if (enabled > 1) {
+                ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                    "kcp: %ui server blocks enable kcp_listen; only the "
+                    "first is used (single KCP listener per worker)", enabled);
+            }
             return kcf;
         }
     }
@@ -813,7 +845,8 @@ ngx_rtmp_kcp_exit_process(ngx_cycle_t *cycle)
     }
     ngx_rtmp_kcp_worker_ctx = NULL;
 
-    /* Tear down all sessions. */
+    /* Tear down all sessions. `next` is saved before the pool is destroyed
+     * because destroying the session pool frees the session struct itself. */
     for (i = 0; i < ctx->hash_size; i++) {
         s = ctx->buckets[i];
         while (s) {
@@ -821,6 +854,11 @@ ngx_rtmp_kcp_exit_process(ngx_cycle_t *cycle)
             if (s->kcp) {
                 ikcp_release(s->kcp);
                 s->kcp = NULL;
+            }
+            if (s->pool != NULL) {
+                ngx_pool_t  *spool = s->pool;
+                s->pool = NULL;
+                ngx_destroy_pool(spool);
             }
             s = next;
         }

@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_transport.h - Transport abstraction for RTMP connections.
  *
  * Lets the RTMP protocol layer (handshake / chunk / AMF) read/write via a

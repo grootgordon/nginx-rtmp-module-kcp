@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_transport_kcp.c - KCP-backed ngx_rtmp_transport_ops_t and
  * the bridge that injects KCP sessions into the existing RTMP pipeline.
  *
@@ -274,6 +277,34 @@ ngx_rtmp_kcp_session_update_handler(ngx_event_t *ev)
     }
 
     now = (ngx_uint_t) ngx_current_msec;
+
+    /*
+     * Idle timeout (kcp_session_timeout). last_input_ms advances on every
+     * KCP datagram for this session (see ngx_rtmp_kcp_drain_udp). If no
+     * data has arrived for the configured window, finalize the RTMP session
+     * so the session and its resources are reclaimed. This reclaims dead or
+     * half-open peers that would otherwise count against kcp_max_sessions.
+     *
+     * ngx_rtmp_finalize_session() is deferred: it only sets c->destroyed and
+     * posts the close via ngx_post_event(), so it is safe to call from this
+     * timer. We return immediately and DO NOT re-arm the timer; the posted
+     * close will run ngx_rtmp_kcp_session_free() on the next event-loop
+     * iteration. (Subtraction is done in ngx_msec_int_t to tolerate the
+     * ~49-day ngx_current_msec wrap, matching nginx's own timer logic.)
+     */
+    if (ctx->conf->session_timeout > 0
+        && ks->rtmp_session != NULL
+        && (ngx_msec_int_t) (now - ks->last_input_ms)
+           >= (ngx_msec_int_t) ctx->conf->session_timeout)
+    {
+        ngx_log_error(NGX_LOG_INFO, ev->log, 0,
+            "kcp: session conv=0x%08uxD idle %i ms >= timeout %i ms; "
+            "finalizing", ks->conv,
+            (ngx_msec_int_t) (now - ks->last_input_ms),
+            (ngx_msec_int_t) ctx->conf->session_timeout);
+        ngx_rtmp_finalize_session(ks->rtmp_session);
+        return;
+    }
 
     /* 1. Drive KCP. */
     ikcp_update(ks->kcp, now);
@@ -583,6 +614,9 @@ ngx_rtmp_kcp_inject_into_rtmp(ngx_rtmp_kcp_worker_ctx_t *ctx,
      * ngx_rtmp_init_session directly, then start the handshake. */
     rs = ngx_rtmp_init_session(fake, addr_conf);
     if (rs == NULL) {
+        /* dummy_fd is owned by `fake` once ngx_get_connection succeeded; on
+         * this failure path nginx will not close it, so do it here. */
+        close(dummy_fd);
         ngx_free_connection(fake);
         ngx_destroy_pool(pool);
         return NGX_ERROR;

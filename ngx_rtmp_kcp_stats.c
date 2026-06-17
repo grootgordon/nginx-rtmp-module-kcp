@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_kcp_stats.c - Stub for KCP metrics export.
  *
  * The full stub_status-style HTTP endpoint is S5 work. For now this file

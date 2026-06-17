@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_kcp_module.h - KCP-over-UDP transport for nginx-rtmp.
  *
  * This module adds an opt-in UDP listener that accepts KCP-wrapped RTMP
@@ -86,9 +89,9 @@ typedef struct ngx_rtmp_kcp_session_s {
     struct sockaddr_storage      peer_addr;       /* key for HELLO idempotency */
     socklen_t                    peer_len;
 
+    ngx_pool_t                  *pool;            /* owns this session struct */
     ikcpcb                      *kcp;
-    ngx_event_t                  update_ev;       /* drives ikcp_update */
-    ngx_event_t                  timeout_ev;      /* idle timeout */
+    ngx_event_t                  update_ev;       /* drives ikcp_update + idle timeout */
 
     ngx_rtmp_session_t          *rtmp_session;    /* back-pointer once injected */
 

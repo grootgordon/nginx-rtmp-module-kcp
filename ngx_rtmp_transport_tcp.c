@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_transport_tcp.c - TCP transport for RTMP.
  *
  * Pure passthrough to nginx's built-in ngx_event recv/send on the session's

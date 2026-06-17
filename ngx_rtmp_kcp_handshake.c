@@ -1,5 +1,8 @@
 
 /*
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 ngx-kcp contributors
+ *
  * ngx_rtmp_kcp_handshake.c - Server-side KRTM handshake (HELLO/WELCOME).
  *
  * Implements the plain-UDP handshake protocol that runs BEFORE the KCP layer
@@ -207,12 +210,11 @@ ngx_rtmp_kcp_create_session(ngx_rtmp_kcp_worker_ctx_t *ctx,
         return NULL;
     }
 
-    /* We don't carry the pool pointer in the struct today; ikcp allocator
-     * uses the worker pool. Track the session pool on the side via ngx_pool
-     * cleanup if needed in the future. For now the worker pool owns the
-     * session memory because ikcp_release frees internal KCP buffers, and
-     * we keep sessions simple. */
-    (void) spool;
+    /* The session struct itself lives in spool, so we must remember spool
+     * on the session and destroy it in ngx_rtmp_kcp_session_free(). ikcp
+     * uses the libc allocator (not this pool) for its own buffers, freed
+     * by ikcp_release(); recv_buf below comes from the worker pool. */
+    s->pool = spool;
 
     kcp = ikcp_create(conv, s);
     if (kcp == NULL) {
@@ -319,11 +321,19 @@ ngx_rtmp_kcp_handle_hello(ngx_rtmp_kcp_worker_ctx_t *ctx,
     /* Verify HMAC token if present. */
     if (ntohs(hello.flags) & KRTMP_FLAG_TOKEN) {
         if (conf->secret.len == 0) {
-            /* Client offered a token but server has no secret configured.
-             * Accept anyway in non-strict mode (fail open for dev setups).
-             * In production, configure kcp_secret and treat as bad_token. */
-            ngx_log_error(NGX_LOG_WARN, ctx->log, 0,
-                "kcp: HELLO has token but no kcp_secret; failing open");
+            /* A client that offers a token is attempting authenticated
+             * access; a server with no kcp_secret configured is not set up
+             * to honor it. Fail closed (reject) rather than silently
+             * accepting, which would let auth-attempts bypass scrutiny.
+             * Open (unauthenticated) servers simply don't set a token, and
+             * that path is unaffected. */
+            ngx_log_error(NGX_LOG_INFO, ctx->log, 0,
+                "kcp: HELLO carries a token but no kcp_secret is configured; "
+                "rejecting (configure kcp_secret to accept tokens)");
+            ctx->handshake_failed++;
+            ngx_rtmp_kcp_send_welcome(ctx, addr, addrlen,
+                KRTMP_STATUS_BAD_TOKEN, 0, &conf->params);
+            return NGX_OK;
         } else {
             if ((size_t) len < KRTMP_HELLO_SIZE_FULL) {
                 ngx_log_error(NGX_LOG_INFO, ctx->log, 0,
